@@ -1,0 +1,88 @@
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RAILS_ENV=production \
+    RUBY_VERSION=2.7.8 \
+    OPENSSL11_PREFIX=/opt/openssl-1.1
+
+# System deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl wget gnupg git sudo procps bash \
+    build-essential autoconf bison patch pkg-config \
+    gcc-12 g++-12 \
+    libreadline-dev zlib1g-dev libyaml-dev libffi-dev \
+    libgdbm-dev libgdbm-compat-dev \
+    libpq-dev \
+    libcap-dev libsystemd-dev \
+    asciidoc libxml2-utils \
+    perl \
+ && rm -rf /var/lib/apt/lists/*
+
+# Set GCC 12 default
+RUN update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 60 \
+ && update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 60 \
+ && update-alternatives --set gcc /usr/bin/gcc-12 \
+ && update-alternatives --set g++ /usr/bin/g++-12
+
+WORKDIR /tmp
+
+# Build OpenSSL 1.1.1w locally (from GitHub; fallback to ftp if needed)
+RUN set -e; \
+  curl -fsSL -o openssl.tar.gz https://github.com/openssl/openssl/archive/refs/tags/OpenSSL_1_1_1w.tar.gz \
+  || curl -fsSL -o openssl.tar.gz https://ftp.openssl.org/source/old/1.1.1/openssl-1.1.1w.tar.gz; \
+  dir="$(tar -tzf openssl.tar.gz | head -1 | cut -d/ -f1)"; \
+  tar -xzf openssl.tar.gz; \
+  cd "$dir"; \
+  ./config --prefix="${OPENSSL11_PREFIX}" shared no-ssl3 no-comp no-zlib; \
+  make -j"$(nproc)"; \
+  make install_sw; \
+  cd /tmp; rm -rf "$dir" openssl.tar.gz
+
+# Build Ruby 2.7.8 against that OpenSSL 1.1 (no hacks needed)
+RUN curl -fsSL -o ruby.tar.gz https://cache.ruby-lang.org/pub/ruby/2.7/ruby-2.7.8.tar.gz \
+ && tar -xzf ruby.tar.gz \
+ && cd ruby-2.7.8 \
+ && ./configure --prefix=/usr/local/ruby-2.7.8 \
+      --disable-install-doc \
+      --with-openssl-dir="${OPENSSL11_PREFIX}" \
+ && make -j"$(nproc)" \
+ && make install \
+ && cd /tmp \
+ && rm -rf ruby-2.7.8 ruby.tar.gz \
+ && ln -s /usr/local/ruby-2.7.8/bin/ruby /usr/local/bin/ruby \
+ && ln -s /usr/local/ruby-2.7.8/bin/gem /usr/local/bin/gem \
+ && ln -s /usr/local/ruby-2.7.8/bin/bundle /usr/local/bin/bundle || true
+
+# Bundler compatible with Rails 6 / Ruby 2.7
+RUN gem install bundler -v 2.1.4 --no-document
+
+# Build isolate v2.1.1 (Judge0-compatible), disable global CONFIG_FILE
+RUN set -e; \
+  apt-get update && apt-get install -y --no-install-recommends git build-essential libcap-dev libsystemd-dev; \
+  git clone https://github.com/ioi/isolate.git /tmp/isolate; \
+  cd /tmp/isolate; \
+  git checkout v2.1.1; \
+  sed -i 's|#define CONFIG_FILE .*|#define CONFIG_FILE ""|' config.c; \
+  sed -i '/^man /d' Makefile; \
+  make -j"$(nproc)" isolate isolate-cg-keeper; \
+  install -m 0755 isolate isolate-cg-keeper /usr/local/bin/; \
+  cd /; rm -rf /tmp/isolate
+
+# App
+WORKDIR /api
+COPY . .
+
+# Install gems
+RUN bundle install --jobs 4 --retry 3
+
+# Create judge0 user and set ownership
+RUN useradd -m -s /bin/bash judge0 \
+ && echo "judge0 ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers \
+ && chown -R judge0:judge0 /api
+
+USER judge0
+
+# Verify toolchain
+RUN g++-12 --version && ruby -v && bundle -v && isolate --version
+
+CMD ["rails", "server", "-b", "0.0.0.0"]

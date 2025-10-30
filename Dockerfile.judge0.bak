@@ -1,0 +1,56 @@
+FROM debian:bullseye-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RAILS_ENV=production
+
+# Backports for GCC-12 (archived mirror)
+RUN printf "deb http://archive.debian.org/debian bullseye-backports main\n" > /etc/apt/sources.list.d/backports.list \
+ && apt-get -o Acquire::Check-Valid-Until=false -o Acquire::AllowInsecureRepositories=true update \
+ && apt-get install -y --no-install-recommends \
+    ca-certificates curl wget gnupg git sudo procps bash \
+    build-essential pkg-config \
+    -t bullseye-backports gcc-12 g++-12 \
+    ruby-full ruby-dev \
+    libpq-dev \
+    libcap-dev libsystemd-dev \
+    asciidoc libxml2-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+# Set GCC 12 as default
+RUN update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 60 \
+ && update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 60 \
+ && update-alternatives --set gcc /usr/bin/gcc-12 \
+ && update-alternatives --set g++ /usr/bin/g++-12
+
+# Bundler compatible with Rails 6 / Ruby 2.7
+RUN gem install bundler -v 2.1.4 --no-document
+
+# Build and install isolate
+WORKDIR /tmp
+RUN git clone https://github.com/ioi/isolate.git \
+ && cd isolate \
+ && sed -i '/^man /d' Makefile \
+ && make \
+ && mv isolate /usr/local/bin/ \
+ && chmod +x /usr/local/bin/isolate \
+ && rm -rf /tmp/isolate
+
+# Create judge0 user
+RUN useradd -m -s /bin/bash judge0 \
+ && echo "judge0 ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# App
+WORKDIR /api
+COPY . .
+
+# Install gems
+RUN bundle install --jobs 4 --retry 3
+
+# Permissions and switch user
+RUN chown -R judge0:judge0 /api
+USER judge0
+
+# Verify toolchain
+RUN g++-12 --version && ruby -v && bundle -v && isolate --version
+
+CMD ["rails", "server", "-b", "0.0.0.0"]

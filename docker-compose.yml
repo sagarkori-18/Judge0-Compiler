@@ -7,23 +7,33 @@ x-logging:
 
 services:
   server:
-    image: judge0/judge0:latest
-    volumes:
-      - ./judge0.conf:/judge0.conf:ro
+    image: judge0/judge0:gcc12
+    env_file: judge0.conf
+    environment:
+      RAILS_ENV: production
+      PORT: "2358"
+      RAILS_SERVER_PROCESSES: "1"
+      RAILS_MAX_THREADS: "5"
+      RESQUE_NAMESPACE: judge0
+      QUEUE: "*"
     ports:
       - "2358:2358"
     privileged: true
-    <<: *default-logging
-    restart: always
+    command: ["bash","-lc","bundle install --jobs 4 --retry 3 && bin/rails db:migrate && bin/rails server -b 0.0.0.0 -p 2358"]
 
   worker:
-    image: judge0/judge0:latest
-    command: ["./scripts/workers"]
-    volumes:
-      - ./judge0.conf:/judge0.conf:ro
+    image: judge0/judge0:gcc12
+    user: "0:0"
     privileged: true
-    <<: *default-logging
-    restart: always
+    working_dir: /api
+    env_file: judge0.conf
+    environment:
+      RAILS_ENV: production
+      RESQUE_NAMESPACE: judge0
+      QUEUE: "*"
+      WORKERS_PER_QUEUE: "2"
+      PATH: /usr/local/ruby-2.7.8/bin:/usr/local/ruby-2.7.8/lib/ruby/gems/2.7.0/bin:/usr/local/bin:/usr/bin:/bin
+    command: ["bash","-lc","set -e; mkdir -p /box /var/local/lib/isolate && chmod 1777 /box /var/local/lib/isolate; (bundle check || bundle install --jobs 4 --retry 3); ./bin/rake resque:scheduler & exec env TERM_CHILD=1 COUNT=${WORKERS_PER_QUEUE:-2} QUEUE='*' ./bin/rake environment resque:work"]
 
   db:
     image: postgres:16.2
@@ -35,10 +45,7 @@ services:
 
   redis:
     image: redis:7.2.4
-    command: [
-      "bash", "-c",
-      'docker-entrypoint.sh --appendonly no --requirepass "$$REDIS_PASSWORD"'
-    ]
+    command: ["bash","-c",'docker-entrypoint.sh --appendonly no --requirepass "$$REDIS_PASSWORD"']
     env_file: judge0.conf
     <<: *default-logging
     restart: always

@@ -1,3 +1,6 @@
+ENV["RESQUE_NAMESPACE"] = (ENV["RESQUE_NAMESPACE"].to_s.strip.empty? ? "judge0" : ENV["RESQUE_NAMESPACE"])
+ENV["QUEUE"] = (ENV["QUEUE"].to_s.strip.empty? ? "*" : ENV["QUEUE"])
+ENV["QUEUE"] ||= "*"
 class IsolateJob < ApplicationJob
   retry_on RuntimeError, wait: 0.1.seconds, attempts: 100
 

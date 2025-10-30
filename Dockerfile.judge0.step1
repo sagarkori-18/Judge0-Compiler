@@ -1,0 +1,79 @@
+# Custom Judge0 image with GCC 12 (C++20 support)
+# Built from Debian Bookworm to ensure GLIBC compatibility
+
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RAILS_ENV=production \
+    RUBY_VERSION=2.7.8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential autoconf bison patch \
+    gcc-12 g++-12 \
+    libcap-dev libsystemd-dev pkg-config \
+    libssl-dev libreadline-dev zlib1g-dev libyaml-dev libffi-dev \
+    curl git ca-certificates gnupg sudo procps bash wget python3 \
+    libpq-dev \
+    asciidoc libxml2-utils \
+    libgdbm-dev libgdbm-compat-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 60 \
+ && update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 60 \
+ && update-alternatives --set gcc /usr/bin/gcc-12 \
+ && update-alternatives --set g++ /usr/bin/g++-12
+
+WORKDIR /tmp
+# Build Ruby (without OpenSSL)
+RUN wget https://cache.ruby-lang.org/pub/ruby/2.7/ruby-2.7.8.tar.gz \
+ && tar -xzf ruby-2.7.8.tar.gz \
+ && cd ruby-2.7.8 \
+ && ./configure --prefix=/usr/local/ruby-2.7.8 --disable-install-doc --without-openssl \
+ && make -j"$(nproc)"
+
+
+# Install Ruby and wire symlinks
+RUN cd /tmp/ruby-2.7.8 \
+ && make install-nodoc \
+ && cd / \
+ && rm -rf /tmp/ruby-2.7.8* \
+ && ln -s /usr/local/ruby-2.7.8/bin/ruby /usr/local/bin/ruby \
+ && ln -s /usr/local/ruby-2.7.8/bin/gem /usr/local/bin/gem
+
+# Bundler
+RUN gem install bundler -v 2.1.4 --no-document
+
+# OpenSSL extension compatible with OpenSSL 3.x
+RUN git clone https://github.com/ruby/openssl.git /tmp/ruby-openssl \
+ && cd /tmp/ruby-openssl \
+ && git checkout v3.0.0 || (git fetch --tags && git checkout v3.0.0) \
+ && gem build openssl.gemspec \
+ && gem install openssl-3.0.0.gem -- --with-openssl-dir=/usr \
+ && cd / && rm -rf /tmp/ruby-openssl \
+ && ln -s /usr/local/ruby-2.7.8/bin/bundle /usr/local/bin/bundle
+
+# judge0 user
+RUN useradd -m -s /bin/bash judge0 \
+ && echo "judge0 ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# isolate
+WORKDIR /tmp
+RUN git clone https://github.com/ioi/isolate.git \
+ && cd isolate \
+ && sed -i '/^man /d' Makefile \
+ && make \
+ && mv isolate /usr/local/bin/ \
+ && chmod +x /usr/local/bin/isolate \
+ && rm -rf /tmp/isolate
+
+# Judge0 app
+WORKDIR /api
+COPY . .
+
+RUN bundle install --jobs 4 --retry 3
+RUN chown -R judge0:judge0 /api
+USER judge0
+
+RUN g++-12 --version && ruby -v && bundle -v && isolate --version
+
+CMD ["rails", "server", "-b", "0.0.0.0"]

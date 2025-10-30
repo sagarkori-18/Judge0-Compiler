@@ -1,9 +1,13 @@
-threads_count = Integer(ENV['RAILS_MAX_THREADS'])
-process_count = Integer(ENV['RAILS_SERVER_PROCESSES'])
+threads_count = Integer(ENV.fetch("RAILS_MAX_THREADS", "5"))
 threads threads_count, threads_count
-workers process_count
 
-port ENV['PORT']
-environment ENV['RAILS_ENV']
+port Integer(ENV.fetch("PORT", "2358"))
+environment ENV.fetch("RAILS_ENV", "production")
+
+w = Integer(ENV.fetch("RAILS_SERVER_PROCESSES", "1"))
+if w > 1
+  workers w
+  preload_app!
+end
 
 plugin :tmp_restart
